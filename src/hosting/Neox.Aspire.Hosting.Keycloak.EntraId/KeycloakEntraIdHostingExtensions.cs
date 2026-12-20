@@ -173,6 +173,13 @@ public static class KeycloakEntraIdHostingExtensions {
         ArgumentException.ThrowIfNullOrWhiteSpace(discoveryEndpoint);
         ArgumentNullException.ThrowIfNull(metadata);
 
+        if (metadata.Issuer.Contains("{tenantid}", StringComparison.OrdinalIgnoreCase)) {
+            throw new InvalidOperationException(
+                $"OIDC discovery document at '{discoveryEndpoint}' has the tenant-independent issuer "
+                + $"'{metadata.Issuer}': the Entra ID identity provider must use the issuer of one organization's "
+                + "tenant.");
+        }
+
         var config = new Dictionary<string, string>(StringComparer.Ordinal) {
             ["clientId"] = clientId,
             ["defaultScope"] = "openid profile email",
@@ -201,10 +208,34 @@ public static class KeycloakEntraIdHostingExtensions {
 
     internal static string BuildDiscoveryEndpoint(string instanceUrl, string tenantId) {
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceUrl);
+
+        var tenant = EnsureOrganizationTenant(tenantId);
+
+        return $"{instanceUrl.TrimEnd('/')}/{tenant}/v2.0/.well-known/openid-configuration";
+    }
+
+    /// <summary>
+    /// Returns the trimmed tenant, or throws when it is a generic Entra tenant (<c>common</c>,
+    /// <c>organizations</c>, <c>consumers</c>): one Keycloak provider per organization, restricted to the tenant
+    /// of that organization, so that only accounts of that tenant sign in.
+    /// </summary>
+    internal static string EnsureOrganizationTenant(string tenantId) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
 
-        return $"{instanceUrl.TrimEnd('/')}/{tenantId.Trim()}/v2.0/.well-known/openid-configuration";
+        var tenant = tenantId.Trim();
+
+        if (GenericTenants.Contains(tenant)) {
+            throw new InvalidOperationException(
+                $"Tenant '{tenant}' is a generic Entra tenant: the Entra ID identity provider must be restricted to "
+                + "the tenant of one organization (its id or domain), never 'common', 'organizations' nor "
+                + "'consumers'. Declare one provider per organization, each with its own tenantId.");
+        }
+
+        return tenant;
     }
+
+    private static readonly HashSet<string> GenericTenants =
+        new(["common", "organizations", "consumers"], StringComparer.OrdinalIgnoreCase);
 
     private static void EnsureEmailClaimMappers(RealmRepresentation representation, string identityProviderAlias) {
         ArgumentNullException.ThrowIfNull(representation);
