@@ -14,8 +14,10 @@
     <CopyOutputSymbolsToOutputDirectory>true</CopyOutputSymbolsToOutputDirectory>
   </PropertyGroup>
 
-  <!-- Lift transitive System.Security.Cryptography.Pkcs (8.0.1 / 9.0.11 / 10.0.10 / 10.0.11) to the patched 10.0.15. -->
+  <!-- Lift transitive System.Security.Cryptography.Pkcs and Microsoft.Bcl.Cryptography to the patched 10.0.16
+       (GHSA-jhxf-6qff-p2jg). -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" PrivateAssets="all" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" PrivateAssets="all" />
   </ItemGroup>
 </Project>

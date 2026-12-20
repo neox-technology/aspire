@@ -14,11 +14,11 @@
     <AspireKeycloakAuthenticationVersion>17.0.0-preview.1.26567.5</AspireKeycloakAuthenticationVersion>
     <!-- Aspire.Npgsql.EntityFrameworkCore.PostgreSQL has no stable 17.0.0; nearest is this preview. -->
     <AspireNpgsqlEntityFrameworkCorePostgreSQLVersion>17.0.0-preview.1.26567.5</AspireNpgsqlEntityFrameworkCorePostgreSQLVersion>
-    <MicrosoftEntityFrameworkCoreVersion>10.0.15</MicrosoftEntityFrameworkCoreVersion>
+    <MicrosoftEntityFrameworkCoreVersion>10.0.16</MicrosoftEntityFrameworkCoreVersion>
     <NpgsqlEntityFrameworkCorePostgreSQLVersion>10.0.3</NpgsqlEntityFrameworkCorePostgreSQLVersion>
     <MySqlEntityFrameworkCoreVersion>10.0.12</MySqlEntityFrameworkCoreVersion>
     <OracleEntityFrameworkCoreVersion>10.23.26400</OracleEntityFrameworkCoreVersion>
-    <MicrosoftExtensionsHostingAbstractionsVersion>10.0.15</MicrosoftExtensionsHostingAbstractionsVersion>
+    <MicrosoftExtensionsHostingAbstractionsVersion>10.0.16</MicrosoftExtensionsHostingAbstractionsVersion>
     <!-- Arcade property (XUnitVersion); pins xunit.core / assert / runners -->
     <XUnitVersion>2.9.3</XUnitVersion>
     <AzureProvisioningVersion>1.6.0</AzureProvisioningVersion>
@@ -27,7 +27,7 @@
     <AzureIdentityVersion>1.21.0</AzureIdentityVersion>
     <AzureResourceManagerAppContainersVersion>1.6.0</AzureResourceManagerAppContainersVersion>
     <YamlDotNetVersion>18.1.0</YamlDotNetVersion>
-    <SystemTextJsonVersion>10.0.15</SystemTextJsonVersion>
+    <SystemTextJsonVersion>10.0.16</SystemTextJsonVersion>
     <MicrosoftGraphVersion>6.10.0</MicrosoftGraphVersion>
     <!-- SDK 10.0.111 ships Roslyn 5.0.0; generators must not reference a newer compiler (CS9057). -->
     <MicrosoftCodeAnalysisCSharpVersion>5.0.0</MicrosoftCodeAnalysisCSharpVersion>
