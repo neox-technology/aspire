@@ -11,12 +11,13 @@ namespace Neox.Aspire.Hosting.Keycloak.EntraId.Tests;
 public sealed class AddEntraIdIdentityProviderTests
 {
     [Fact]
-    public void AddEntraIdIdentityProvider_throws_without_secret()
+    public void AddEntraIdIdentityProvider_throws_when_registration_has_a_secret()
     {
         var builder = DistributedApplication.CreateBuilder();
-        var keycloak = CreateKeycloak(builder, "auth-no-secret");
+        var keycloak = CreateKeycloak(builder, "auth-with-secret");
         var realm = keycloak.AddRealm(realm: "neox");
-        var app = builder.AddAzureAppRegistration("entra-app");
+        var secret = builder.AddParameter("entra-secret", "placeholder", secret: true);
+        var app = builder.AddAzureAppRegistration("entra-app").WithSecret(secret);
 
         var ex = Assert.Throws<InvalidOperationException>(() =>
             realm.AddEntraIdIdentityProvider(EntraIdInstance.Workforce, app));
@@ -25,7 +26,93 @@ public sealed class AddEntraIdIdentityProviderTests
     }
 
     [Fact]
-    public void AddEntraIdIdentityProvider_registers_oidc_stub_and_config_gate()
+    public void AddEntraIdIdentityProvider_rejects_a_secret_tenant_parameter()
+    {
+        var builder = DistributedApplication.CreateBuilder();
+        var keycloak = CreateKeycloak(builder, "auth-secret-tenant");
+        var realm = keycloak.AddRealm(realm: "neox");
+        var app = builder.AddAzureAppRegistration("entra-app");
+        var tenant = builder.AddParameter("entra-tenant", "tenant-guid", secret: true);
+
+        Assert.Throws<ArgumentException>(() =>
+            realm.AddEntraIdIdentityProvider(EntraIdInstance.Workforce, app, tenantId: tenant));
+    }
+
+    [Fact]
+    public void AddEntraIdIdentityProvider_with_client_id_parameter_registers_federated_provider()
+    {
+        var builder = DistributedApplication.CreateBuilder();
+        var keycloak = CreateKeycloak(builder, "auth-client-id");
+        var realm = keycloak.AddRealm(realm: "neox");
+        var clientId = builder.AddParameter("entra-client-id", "client-guid");
+        var tenant = builder.AddParameter("entra-tenant-id", "org-tenant-guid");
+
+        var idp = realm.AddEntraIdIdentityProvider(
+            EntraIdInstance.Workforce,
+            clientId,
+            tenant,
+            alias: "microsoft-org");
+
+        Assert.Equal(KeycloakEntraIdProviderIds.FederatedAssertion, idp.Resource.ProviderId);
+
+        var config = Assert.Single(builder.Resources.OfType<KeycloakEntraIdConfigResource>());
+        var annotation = Assert.Single(config.Annotations.OfType<KeycloakEntraIdIdentityProviderAnnotation>());
+
+        Assert.Same(clientId.Resource, annotation.ClientIdParameter);
+        Assert.Same(tenant.Resource, annotation.TenantIdParameter);
+        Assert.Null(annotation.AppRegistration);
+        Assert.Contains(
+            keycloak.Resource.Annotations.OfType<WaitAnnotation>(),
+            w => ReferenceEquals(w.Resource, config));
+    }
+
+    [Fact]
+    public void AddEntraIdIdentityProvider_rejects_a_secret_client_id_parameter()
+    {
+        var builder = DistributedApplication.CreateBuilder();
+        var keycloak = CreateKeycloak(builder, "auth-secret-client-id");
+        var realm = keycloak.AddRealm(realm: "neox");
+        var clientId = builder.AddParameter("entra-client-id", "client-guid", secret: true);
+
+        Assert.Throws<ArgumentException>(() =>
+            realm.AddEntraIdIdentityProvider(EntraIdInstance.Workforce, clientId));
+    }
+
+    [Fact]
+    public void BuildIdentityProviderConfig_has_no_secret_and_uses_the_tenant_endpoints()
+    {
+        var discovery = KeycloakEntraIdHostingExtensions.BuildDiscoveryEndpoint(
+            "https://login.microsoftonline.com/",
+            " org-tenant-guid ");
+        var metadata = new KeycloakEntraIdHostingExtensions.OidcDiscoveryMetadata(
+            AuthorizationUrl: "https://login.microsoftonline.com/org-tenant-guid/oauth2/v2.0/authorize",
+            TokenUrl: "https://login.microsoftonline.com/org-tenant-guid/oauth2/v2.0/token",
+            JwksUrl: "https://login.microsoftonline.com/org-tenant-guid/discovery/v2.0/keys",
+            Issuer: "https://login.microsoftonline.com/org-tenant-guid/v2.0",
+            UserInfoUrl: "https://graph.microsoft.com/oidc/userinfo",
+            LogoutUrl: null);
+
+        var config = KeycloakEntraIdHostingExtensions.BuildIdentityProviderConfig("client-guid", discovery, metadata);
+
+        Assert.Equal(
+            "https://login.microsoftonline.com/org-tenant-guid/v2.0/.well-known/openid-configuration",
+            discovery);
+        Assert.Equal("client-guid", config["clientId"]);
+        Assert.Equal(metadata.Issuer, config["issuer"]);
+        Assert.Equal(metadata.TokenUrl, config["tokenUrl"]);
+        Assert.Equal(metadata.JwksUrl, config["jwksUrl"]);
+        Assert.Equal("true", config["validateSignature"]);
+        Assert.Equal("true", config["useJwksUrl"]);
+        Assert.Equal("true", config["pkceEnabled"]);
+        Assert.Equal("S256", config["pkceMethod"]);
+        Assert.Equal("openid profile email", config["defaultScope"]);
+        Assert.False(config.ContainsKey("clientSecret"));
+        Assert.False(config.ContainsKey("clientAuthMethod"));
+        Assert.False(config.ContainsKey("logoutUrl"));
+    }
+
+    [Fact]
+    public void AddEntraIdIdentityProvider_registers_federated_stub_and_config_gate_without_secret()
     {
         var builder = DistributedApplication.CreateBuilder();
 
@@ -33,8 +120,7 @@ public sealed class AddEntraIdIdentityProviderTests
 
         var keycloak = CreateKeycloak(builder, "auth-entra-idp");
         var realm = keycloak.AddRealm(realm: "neox");
-        var secret = builder.AddParameter("entra-secret", "placeholder", secret: true);
-        var app = builder.AddAzureAppRegistration("entra-app").WithSecret(secret);
+        var app = builder.AddAzureAppRegistration("entra-app");
 
         var idp = realm.AddEntraIdIdentityProvider(
             EntraIdInstance.Workforce,
@@ -43,7 +129,7 @@ public sealed class AddEntraIdIdentityProviderTests
             displayName: "Microsoft Entra ID");
 
         Assert.Equal("microsoft", idp.Resource.Alias);
-        Assert.Equal("oidc", idp.Resource.ProviderId);
+        Assert.Equal("oidc-federated-assertion", idp.Resource.ProviderId);
         Assert.Same(realm.Resource, idp.Resource.Parent);
         Assert.IsAssignableFrom<IResourceWithParent<KeycloakRealmResource>>(idp.Resource);
 
@@ -54,9 +140,12 @@ public sealed class AddEntraIdIdentityProviderTests
         Assert.Contains(
             config.Annotations.OfType<WaitAnnotation>(),
             w => ReferenceEquals(w.Resource, app.Resource));
-        Assert.Contains(
+        Assert.DoesNotContain(
             config.Annotations.OfType<WaitAnnotation>(),
             w => w.Resource is EntraIdPasswordCredentialResource);
+        Assert.DoesNotContain(
+            builder.Resources.OfType<EntraIdPasswordCredentialResource>(),
+            _ => true);
         Assert.Contains(
             keycloak.Resource.Annotations.OfType<WaitAnnotation>(),
             w => ReferenceEquals(w.Resource, config));
@@ -69,7 +158,10 @@ public sealed class AddEntraIdIdentityProviderTests
 
         Assert.Equal(1, providers.GetArrayLength());
         Assert.Equal("microsoft", providers[0].GetProperty("alias").GetString());
-        Assert.Equal("oidc", providers[0].GetProperty("providerId").GetString());
+        Assert.Equal("oidc-federated-assertion", providers[0].GetProperty("providerId").GetString());
+        Assert.False(
+            providers[0].TryGetProperty("config", out var providerConfig)
+            && providerConfig.TryGetProperty("clientSecret", out _));
         Assert.Equal("Microsoft Entra ID", providers[0].GetProperty("displayName").GetString());
 
         var mappers = document.RootElement.GetProperty("identityProviderMappers");
@@ -107,8 +199,7 @@ public sealed class AddEntraIdIdentityProviderTests
         var builder = DistributedApplication.CreateBuilder();
         var keycloak = CreateKeycloak(builder, "auth-broker");
         var realm = keycloak.AddRealm(realm: "neox");
-        var secret = builder.AddParameter("entra-secret", "placeholder", secret: true);
-        var app = builder.AddAzureAppRegistration("entra-app").WithSecret(secret);
+        var app = builder.AddAzureAppRegistration("entra-app");
         var brokerUri = new Uri("https://localhost/realms/neox/broker/microsoft/endpoint");
 
         realm.AddEntraIdIdentityProvider(

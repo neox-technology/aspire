@@ -16,18 +16,24 @@ namespace Neox.Aspire.Hosting.Keycloak.EntraId;
 public static class KeycloakEntraIdHostingExtensions {
 
     /// <summary>
-    /// Registers an Entra ID app registration as a Keycloak OIDC identity provider on the realm.
-    /// The registration must already have <c>WithSecret</c>. Client id and secret are written into
-    /// realm JSON at initialize time by a non-parented config gate after the registration and
-    /// password credentials are ready. Keycloak <c>WaitFor</c>s that gate (not the IdP child).
+    /// Registers an Entra ID app registration as a Keycloak identity provider on the realm, without any secret.
+    /// The provider type is <see cref="KeycloakEntraIdProviderIds.FederatedAssertion"/>: Keycloak authenticates
+    /// to Entra ID with its federated workload token, never with a client secret or a certificate.
+    /// The registration must not call <c>WithSecret</c>. The OIDC config is written into realm JSON at
+    /// initialize time (<c>aspire run</c>) by a non-parented config gate that Keycloak <c>WaitFor</c>s.
     /// </summary>
+    /// <param name="tenantId">
+    /// Optional non-secret tenant that restricts the provider (for example the tenant of one organization on a
+    /// multi-tenant registration). Defaults to the AppHost configuration <c>Azure:TenantId</c>.
+    /// </param>
     public static IResourceBuilder<KeycloakIdentityProviderResource> AddEntraIdIdentityProvider(
         this IResourceBuilder<KeycloakRealmResource> realm,
         EntraIdInstance instance,
         IResourceBuilder<AzureEntraIdAppRegistrationResource> appRegistration,
         string alias = "microsoft",
         string? displayName = null,
-        Uri? brokerRedirectUri = null) {
+        Uri? brokerRedirectUri = null,
+        IResourceBuilder<ParameterResource>? tenantId = null) {
         ArgumentNullException.ThrowIfNull(realm);
         ArgumentNullException.ThrowIfNull(instance);
         ArgumentNullException.ThrowIfNull(appRegistration);
@@ -35,10 +41,13 @@ public static class KeycloakEntraIdHostingExtensions {
 
         var registration = appRegistration.Resource;
 
-        if (registration.PasswordCredentials.Count == 0) {
+        if (registration.PasswordCredentials.Count > 0) {
             throw new InvalidOperationException(
-                $"App registration '{registration.Name}' must call WithSecret before AddEntraIdIdentityProvider.");
+                $"App registration '{registration.Name}' must not call WithSecret: the Entra ID identity provider "
+                + "authenticates with a federated assertion, without any client secret.");
         }
+
+        EnsureNotSecret(tenantId, nameof(tenantId));
 
         if (brokerRedirectUri is not null) {
             appRegistration
@@ -46,7 +55,65 @@ public static class KeycloakEntraIdHostingExtensions {
                 .WithRedirectUri(brokerRedirectUri);
         }
 
-        var idp = realm.AddIdentityProvider(alias, "oidc", representation => {
+        var annotation = new KeycloakEntraIdIdentityProviderAnnotation {
+            Instance = instance,
+            AppRegistration = registration,
+            TenantIdParameter = tenantId?.Resource,
+        };
+
+        return AddFederatedIdentityProvider(realm, annotation, alias, displayName, waitFor: appRegistration);
+    }
+
+    /// <summary>
+    /// Registers as a Keycloak identity provider an Entra ID app registration managed outside the AppHost
+    /// (for example by infrastructure code), from its non-secret client id. Same provider type and rules as the
+    /// app registration overload: no secret, federated assertion only.
+    /// </summary>
+    /// <param name="clientId">Non-secret parameter holding the client id of the registration.</param>
+    /// <param name="tenantId">
+    /// Optional non-secret tenant that restricts the provider. Defaults to the AppHost configuration
+    /// <c>Azure:TenantId</c>.
+    /// </param>
+    public static IResourceBuilder<KeycloakIdentityProviderResource> AddEntraIdIdentityProvider(
+        this IResourceBuilder<KeycloakRealmResource> realm,
+        EntraIdInstance instance,
+        IResourceBuilder<ParameterResource> clientId,
+        IResourceBuilder<ParameterResource>? tenantId = null,
+        string alias = "microsoft",
+        string? displayName = null) {
+        ArgumentNullException.ThrowIfNull(realm);
+        ArgumentNullException.ThrowIfNull(instance);
+        ArgumentNullException.ThrowIfNull(clientId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(alias);
+
+        EnsureNotSecret(clientId, nameof(clientId));
+        EnsureNotSecret(tenantId, nameof(tenantId));
+
+        var annotation = new KeycloakEntraIdIdentityProviderAnnotation {
+            Instance = instance,
+            ClientIdParameter = clientId.Resource,
+            TenantIdParameter = tenantId?.Resource,
+        };
+
+        return AddFederatedIdentityProvider(realm, annotation, alias, displayName, waitFor: null);
+    }
+
+    private static void EnsureNotSecret(IResourceBuilder<ParameterResource>? parameter, string argumentName) {
+        if (parameter is not null && parameter.Resource.Secret) {
+            throw new ArgumentException(
+                $"Parameter '{parameter.Resource.Name}' must not be secret: the Entra ID identity provider only "
+                + "takes non-secret values.",
+                argumentName);
+        }
+    }
+
+    private static IResourceBuilder<KeycloakIdentityProviderResource> AddFederatedIdentityProvider(
+        IResourceBuilder<KeycloakRealmResource> realm,
+        KeycloakEntraIdIdentityProviderAnnotation annotation,
+        string alias,
+        string? displayName,
+        IResourceBuilder<AzureEntraIdAppRegistrationResource>? waitFor) {
+        var idp = realm.AddIdentityProvider(alias, KeycloakEntraIdProviderIds.FederatedAssertion, representation => {
             representation.DisplayName = displayName ?? "Microsoft";
             representation.Enabled = true;
         });
@@ -58,20 +125,15 @@ public static class KeycloakEntraIdHostingExtensions {
         var config = new KeycloakEntraIdConfigResource($"{idp.Resource.Name}-config", idp.Resource);
         var configBuilder = realm.ApplicationBuilder.AddResource(config)
             .ExcludeFromManifest()
-            .WithAnnotation(new KeycloakEntraIdIdentityProviderAnnotation {
-                Instance = instance,
-                AppRegistration = registration,
-            })
+            .WithAnnotation(annotation)
             .WithInitialState(new CustomResourceSnapshot {
                 ResourceType = "KeycloakEntraIdConfig",
                 State = KnownResourceStates.NotStarted,
                 Properties = [],
-            })
-            .WaitFor(appRegistration);
+            });
 
-        foreach (var credential in registration.PasswordCredentials) {
-            configBuilder = configBuilder.WaitFor(
-                configBuilder.ApplicationBuilder.CreateResourceBuilder(credential));
+        if (waitFor is not null) {
+            configBuilder = configBuilder.WaitFor(waitFor);
         }
 
         configBuilder = configBuilder.OnInitializeResource(async (resource, evt, ct) => {
@@ -97,6 +159,51 @@ public static class KeycloakEntraIdHostingExtensions {
         keycloakBuilder.WaitFor(configBuilder);
 
         return idp;
+    }
+
+    /// <summary>
+    /// Builds the identity provider config written into realm JSON: client id, tenant endpoints, signature
+    /// validation and PKCE. Never a client secret nor a client authentication method.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> BuildIdentityProviderConfig(
+        string clientId,
+        string discoveryEndpoint,
+        OidcDiscoveryMetadata metadata) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(discoveryEndpoint);
+        ArgumentNullException.ThrowIfNull(metadata);
+
+        var config = new Dictionary<string, string>(StringComparer.Ordinal) {
+            ["clientId"] = clientId,
+            ["defaultScope"] = "openid profile email",
+            ["useDiscoveryEndpoint"] = "true",
+            ["discoveryEndpoint"] = discoveryEndpoint,
+            ["authorizationUrl"] = metadata.AuthorizationUrl,
+            ["tokenUrl"] = metadata.TokenUrl,
+            ["jwksUrl"] = metadata.JwksUrl,
+            ["issuer"] = metadata.Issuer,
+            ["useJwksUrl"] = "true",
+            ["validateSignature"] = "true",
+            ["pkceEnabled"] = "true",
+            ["pkceMethod"] = "S256",
+        };
+
+        if (!string.IsNullOrEmpty(metadata.UserInfoUrl)) {
+            config["userInfoUrl"] = metadata.UserInfoUrl;
+        }
+
+        if (!string.IsNullOrEmpty(metadata.LogoutUrl)) {
+            config["logoutUrl"] = metadata.LogoutUrl;
+        }
+
+        return config;
+    }
+
+    internal static string BuildDiscoveryEndpoint(string instanceUrl, string tenantId) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instanceUrl);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+
+        return $"{instanceUrl.TrimEnd('/')}/{tenantId.Trim()}/v2.0/.well-known/openid-configuration";
     }
 
     private static void EnsureEmailClaimMappers(RealmRepresentation representation, string identityProviderAlias) {
@@ -133,37 +240,32 @@ public static class KeycloakEntraIdHostingExtensions {
             ?? throw new InvalidOperationException(
                 $"Config resource '{config.Name}' is missing KeycloakEntraIdIdentityProviderAnnotation.");
 
-        var appRegistration = annotation.AppRegistration;
-        var clientId = await appRegistration.ClientId.GetValueAsync(cancellationToken).ConfigureAwait(false);
+        var clientId = annotation.AppRegistration is { } appRegistration
+            ? await appRegistration.ClientId.GetValueAsync(cancellationToken).ConfigureAwait(false)
+            : await annotation.ClientIdParameter!.GetValueAsync(cancellationToken).ConfigureAwait(false);
 
         if (string.IsNullOrEmpty(clientId)) {
             throw new InvalidOperationException(
-                $"App registration '{appRegistration.Name}' ClientId output is empty.");
+                $"Client id of the Entra ID identity provider '{identityProvider.Alias}' is empty.");
         }
 
-        var secretParameter = appRegistration.PasswordCredentials[0].SecretParameter;
-        var clientSecret = await secretParameter.GetValueAsync(cancellationToken).ConfigureAwait(false);
-
-        if (string.IsNullOrEmpty(clientSecret)) {
-            throw new InvalidOperationException(
-                $"Client secret parameter '{secretParameter.Name}' resolved to an empty value.");
-        }
-
-        var configuration = services.GetService<IConfiguration>();
-        var tenantId = configuration?["Azure:TenantId"];
+        var tenantId = annotation.TenantIdParameter is { } tenantParameter
+            ? await tenantParameter.GetValueAsync(cancellationToken).ConfigureAwait(false)
+            : services.GetService<IConfiguration>()?["Azure:TenantId"];
 
         if (string.IsNullOrWhiteSpace(tenantId)) {
             throw new InvalidOperationException(
-                "AppHost configuration 'Azure:TenantId' is required to build the Entra OIDC discovery endpoint.");
+                "A tenant is required to build the Entra OIDC discovery endpoint: pass tenantId or set the AppHost "
+                + "configuration 'Azure:TenantId'.");
         }
 
         var instanceUrl = await annotation.Instance.ResolveBaseUrlAsync(cancellationToken).ConfigureAwait(false);
-        var discoveryEndpoint =
-            $"{instanceUrl.TrimEnd('/')}/{tenantId.Trim()}/v2.0/.well-known/openid-configuration";
+        var discoveryEndpoint = BuildDiscoveryEndpoint(instanceUrl, tenantId);
 
         // Keycloak does not resolve discovery at login time when only discoveryEndpoint is set
         // (Admin UI calls importFromUrl and persists authorizationUrl/tokenUrl/…). Fetch metadata here.
         var metadata = await FetchOidcDiscoveryAsync(discoveryEndpoint, cancellationToken).ConfigureAwait(false);
+        var providerConfig = BuildIdentityProviderConfig(clientId, discoveryEndpoint, metadata);
 
         logger.LogInformation(
             "Writing Entra OIDC identity provider '{Alias}' into Keycloak realm '{Realm}' (discovery {Discovery}).",
@@ -186,23 +288,11 @@ public static class KeycloakEntraIdHostingExtensions {
             idp.ProviderId = identityProvider.ProviderId;
             idp.Enabled = true;
             idp.Config ??= new ConcurrentDictionary<string, string>();
-            idp.Config["clientId"] = clientId;
-            idp.Config["clientSecret"] = clientSecret;
-            idp.Config["clientAuthMethod"] = "client_secret_post";
-            idp.Config["defaultScope"] = "openid profile email";
-            idp.Config["useDiscoveryEndpoint"] = "true";
-            idp.Config["discoveryEndpoint"] = discoveryEndpoint;
-            idp.Config["authorizationUrl"] = metadata.AuthorizationUrl;
-            idp.Config["tokenUrl"] = metadata.TokenUrl;
-            idp.Config["jwksUrl"] = metadata.JwksUrl;
-            idp.Config["issuer"] = metadata.Issuer;
+            idp.Config.TryRemove("clientSecret", out _);
+            idp.Config.TryRemove("clientAuthMethod", out _);
 
-            if (!string.IsNullOrEmpty(metadata.UserInfoUrl)) {
-                idp.Config["userInfoUrl"] = metadata.UserInfoUrl;
-            }
-
-            if (!string.IsNullOrEmpty(metadata.LogoutUrl)) {
-                idp.Config["logoutUrl"] = metadata.LogoutUrl;
+            foreach (var (key, value) in providerConfig) {
+                idp.Config[key] = value;
             }
 
             EnsureEmailClaimMappers(representation, identityProvider.Alias);
@@ -268,7 +358,7 @@ public static class KeycloakEntraIdHostingExtensions {
         };
     }
 
-    private sealed record OidcDiscoveryMetadata(
+    internal sealed record OidcDiscoveryMetadata(
         string AuthorizationUrl,
         string TokenUrl,
         string JwksUrl,
