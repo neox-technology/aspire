@@ -111,6 +111,55 @@ public sealed class AddEntraIdIdentityProviderTests
         Assert.False(config.ContainsKey("logoutUrl"));
     }
 
+    // aspire#34 CA1: a generic tenant (from tenantId or Azure:TenantId, both go through BuildDiscoveryEndpoint)
+    // is refused before any config is written (decision D-3, IAM-RG-03.2.2).
+    [Theory]
+    [InlineData("common")]
+    [InlineData("Organizations")]
+    [InlineData(" consumers ")]
+    public void CA1_BuildDiscoveryEndpoint_refuses_a_generic_tenant(string tenantId)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            KeycloakEntraIdHostingExtensions.BuildDiscoveryEndpoint("https://login.microsoftonline.com", tenantId));
+
+        Assert.Contains("one organization", ex.Message, StringComparison.Ordinal);
+    }
+
+    // aspire#34 CA2: a tenant-independent issuer is refused.
+    [Fact]
+    public void CA2_BuildIdentityProviderConfig_refuses_a_tenant_independent_issuer()
+    {
+        var metadata = new KeycloakEntraIdHostingExtensions.OidcDiscoveryMetadata(
+            AuthorizationUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            TokenUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            JwksUrl: "https://login.microsoftonline.com/common/discovery/v2.0/keys",
+            Issuer: "https://login.microsoftonline.com/{tenantid}/v2.0",
+            UserInfoUrl: null,
+            LogoutUrl: null);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            KeycloakEntraIdHostingExtensions.BuildIdentityProviderConfig(
+                "client-guid",
+                "https://login.microsoftonline.com/x/v2.0/.well-known/openid-configuration",
+                metadata));
+    }
+
+    // aspire#34 CA3: an organization tenant (id or domain) keeps the current behavior.
+    [Theory]
+    [InlineData("11111111-2222-3333-4444-555555555555")]
+    [InlineData("contoso.onmicrosoft.com")]
+    [InlineData("common-corp.com")]
+    public void CA3_BuildDiscoveryEndpoint_keeps_an_organization_tenant(string tenantId)
+    {
+        var discovery = KeycloakEntraIdHostingExtensions.BuildDiscoveryEndpoint(
+            "https://login.microsoftonline.com/",
+            tenantId);
+
+        Assert.Equal(
+            $"https://login.microsoftonline.com/{tenantId}/v2.0/.well-known/openid-configuration",
+            discovery);
+    }
+
     [Fact]
     public void AddEntraIdIdentityProvider_registers_federated_stub_and_config_gate_without_secret()
     {
