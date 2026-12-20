@@ -48,7 +48,10 @@ realm.AddEntraIdIdentityProvider(EntraIdInstance.Workforce, clientId, tenantId, 
   (realm child / `IResourceWithParent`). The Keycloak image must ship this provider, and the
   Keycloak container must receive its federated token (`AZURE_FEDERATED_TOKEN_FILE`).
 - `tenantId` (optional, non secret) restricts the provider to one tenant: discovery, issuer and
-  endpoints of that tenant only. Default: AppHost configuration `Azure:TenantId`.
+  endpoints of that tenant only. Default: AppHost configuration `Azure:TenantId`. A generic tenant
+  (`common`, `organizations`, `consumers`) or a tenant-independent issuer (`{tenantid}`) is refused with
+  `InvalidOperationException`: on a multi-tenant registration, declare one provider per organization, each
+  with the tenant of that organization (for example alias `microsoft-<organization>`).
 - Creates a non-parented config gate (`{idpName}-config`) that `WaitFor`s the registration (when the
   AppHost provisions it), then at initialize (`aspire run`) fetches the tenant OIDC discovery document
   and writes `clientId`, discovery URL, `authorizationUrl`, `tokenUrl`, `jwksUrl`, `issuer`, optional
@@ -64,4 +67,4 @@ realm.AddEntraIdIdentityProvider(EntraIdInstance.Workforce, clientId, tenantId, 
 In publish mode the realm JSON carries the provider stub (alias, type, mappers); the published
 config (client id, tenant endpoints) is set by the Kubernetes realm publication.
 
-Out of scope: a provider open to every tenant (`/organizations`, see aspire#34).
+Out of scope: a provider open to every tenant (`common` / `organizations`): refused by design.
